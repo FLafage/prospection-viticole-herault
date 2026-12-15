@@ -1,4 +1,46 @@
-const STORAGE_KEY = "viti34_visits_v1";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  onSnapshot
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAh0WfkpfKIDBJdXRDPZLCE6IdTBEFeMnA",
+  authDomain: "prospection-viti-34.firebaseapp.com",
+  projectId: "prospection-viti-34",
+  storageBucket: "prospection-viti-34.firebasestorage.app",
+  messagingSenderId: "362079477777",
+  appId: "1:362079477777:web:20709d6758fc39af9e91b0"
+};
+
+const firebaseApp = initializeApp(firebaseConfig);
+const auth = getAuth(firebaseApp);
+auth.languageCode = "fr";
+
+let db;
+try {
+  db = initializeFirestore(firebaseApp, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  });
+} catch {
+  db = getFirestore(firebaseApp);
+}
 
 const NAF_LABELS = {
   "01.21Z": "Culture de la vigne",
@@ -35,32 +77,207 @@ const state = {
   watchId: null,
   selectedStack: [],
   stackIdx: 0,
-  visits: {}
+  visits: {},
+  user: null,
+  accessDenied: false
 };
 
 let map;
 let toastTimer;
+let unsubscribeVisits = null;
+let noteSaveTimer = null;
+let pendingNoteDomaine = null;
+
+/* ---------- Authentification & Synchronisation Firestore ---------- */
 
 function getDomaineId(d) {
-  return d.st || `${d.s}_${d.lat}_${d.lon}`;
+  return String(d.st || `${d.s}_${d.lat}_${d.lon}`).replace(/\//g, "_");
 }
 
-function loadVisits() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    state.visits = raw ? JSON.parse(raw) : {};
-  } catch {
-    state.visits = {};
+function updateAuthUI(statusLabel = "", statusState = "offline") {
+  const dot = document.getElementById("syncDot");
+  const text = document.getElementById("authStatusText");
+  const loginBtn = document.getElementById("googleLoginBtn");
+  const logoutBtn = document.getElementById("googleLogoutBtn");
+
+  dot.className = `sync-dot ${statusState}`;
+
+  if (!state.user) {
+    text.textContent = "Suivi cloud non connecté";
+    loginBtn.classList.remove("hidden");
+    logoutBtn.classList.add("hidden");
+    return;
+  }
+
+  loginBtn.classList.add("hidden");
+  logoutBtn.classList.remove("hidden");
+  const label = state.user.displayName
+    ? state.user.displayName.split(" ")[0]
+    : state.user.email;
+  text.textContent = statusLabel ? `${label} · ${statusLabel}` : label;
+}
+
+function stopVisitsSubscription() {
+  if (unsubscribeVisits) {
+    unsubscribeVisits();
+    unsubscribeVisits = null;
   }
 }
 
-function saveVisits() {
+function subscribeVisits() {
+  stopVisitsSubscription();
+  if (!state.user) return;
+
+  updateAuthUI("Synchronisation…", "pending");
+
+  unsubscribeVisits = onSnapshot(
+    collection(db, "visites"),
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      const nextVisits = {};
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        nextVisits[docSnap.id] = {
+          date: data.date || "",
+          note: data.note || "",
+          updatedBy: data.updatedBy || ""
+        };
+      });
+
+      state.visits = nextVisits;
+      state.accessDenied = false;
+
+      if (snapshot.metadata.hasPendingWrites) {
+        updateAuthUI("En attente de réseau", "pending");
+      } else if (snapshot.metadata.fromCache) {
+        updateAuthUI("Mode hors-ligne", "pending");
+      } else {
+        updateAuthUI("Synchronisé", "online");
+      }
+
+      applyFilters();
+
+      const sheet = document.getElementById("detailSheet");
+      const noteInput = document.getElementById("visitNoteInput");
+      if (!sheet.classList.contains("hidden") && document.activeElement !== noteInput) {
+        renderSelectedDomaine();
+      }
+    },
+    (err) => {
+      console.error("Erreur Firestore :", err);
+      if (err.code === "permission-denied") {
+        state.accessDenied = true;
+        state.visits = {};
+        updateAuthUI("Compte non autorisé", "error");
+        showToast("Cet e-mail n'est pas autorisé dans les règles Firestore.");
+        applyFilters();
+      } else {
+        updateAuthUI("Erreur de synchro", "error");
+        showToast("Erreur de connexion à la base Firestore.");
+      }
+    }
+  );
+}
+
+async function signInWithGoogle() {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.visits));
-  } catch {
-    showToast("Impossible de sauvegarder dans le navigateur.");
+    await signInWithPopup(auth, provider);
+    showToast("Connexion réussie ✓");
+  } catch (err) {
+    if (err.code === "auth/popup-closed-by-user") return;
+    if (err.code === "auth/unauthorized-domain") {
+      showToast("Ajoutez ce domaine dans Firebase Auth → Domaines autorisés.");
+    } else if (err.code === "auth/popup-blocked") {
+      showToast("Autorisez la fenêtre pop-up Google dans votre navigateur.");
+    } else {
+      showToast("Échec de la connexion Google.");
+      console.error(err);
+    }
   }
 }
+
+async function signOutGoogle() {
+  flushPendingNote();
+  stopVisitsSubscription();
+  await signOut(auth);
+  state.user = null;
+  state.accessDenied = false;
+  state.visits = {};
+  updateAuthUI();
+  applyFilters();
+  if (!document.getElementById("detailSheet").classList.contains("hidden")) {
+    renderSelectedDomaine();
+  }
+  showToast("Déconnecté");
+}
+
+function initAuth() {
+  onAuthStateChanged(auth, (user) => {
+    state.user = user || null;
+    state.accessDenied = false;
+    if (user) {
+      subscribeVisits();
+    } else {
+      stopVisitsSubscription();
+      state.visits = {};
+      updateAuthUI();
+      applyFilters();
+    }
+    if (!document.getElementById("detailSheet").classList.contains("hidden")) {
+      renderSelectedDomaine();
+    }
+  });
+}
+
+async function persistVisit(d, visitObj) {
+  if (!state.user || state.accessDenied) return;
+  try {
+    await setDoc(doc(db, "visites", d._id), {
+      date: visitObj.date,
+      note: visitObj.note || "",
+      nom: d.n || "",
+      commune: d.c || "",
+      siren: d.s || "",
+      updatedBy: state.user.email || "",
+      updatedAt: new Date().toISOString()
+    });
+  } catch (err) {
+    console.error(err);
+    showToast(
+      err.code === "permission-denied"
+        ? "Écriture refusée (vérifiez les règles Firestore)."
+        : "Erreur lors de l'enregistrement."
+    );
+  }
+}
+
+async function removeVisit(d) {
+  if (!state.user || state.accessDenied) return;
+  try {
+    await deleteDoc(doc(db, "visites", d._id));
+  } catch (err) {
+    console.error(err);
+    showToast("Erreur lors de la suppression.");
+  }
+}
+
+function flushPendingNote() {
+  if (noteSaveTimer) {
+    clearTimeout(noteSaveTimer);
+    noteSaveTimer = null;
+  }
+  if (pendingNoteDomaine) {
+    const d = pendingNoteDomaine;
+    pendingNoteDomaine = null;
+    if (state.visits[d._id]) {
+      persistVisit(d, state.visits[d._id]);
+    }
+  }
+}
+
+/* ---------- Utilitaires ---------- */
 
 function formatDateFr(iso) {
   if (!iso) return "";
@@ -125,8 +342,10 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 3000);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
+
+/* ---------- Initialisation Carte MapLibre ---------- */
 
 function initMap() {
   const IGN_PLAN =
@@ -324,6 +543,8 @@ function addMapLayers() {
   map.on("mouseleave", "unclustered-point", () => (map.getCanvas().style.cursor = ""));
 }
 
+/* ---------- Chargement & Indexation ---------- */
+
 async function loadData() {
   try {
     const res = await fetch("data/domaines.json");
@@ -365,6 +586,8 @@ async function loadData() {
     console.error(err);
   }
 }
+
+/* ---------- Filtrage & Mise à jour Carte ---------- */
 
 function applyFilters() {
   const { allData, selectedNafs, pacMode, visitFilter, radiusKm, siegeOnly, selectedCommune, userPos, visits } = state;
@@ -434,8 +657,9 @@ function applyFilters() {
 
   const totalVisited = Object.keys(visits).length;
   const shownVisited = visitFilter === "unvisited" ? totalVisited : visitedInView;
-  document.getElementById("kpiVisited").textContent =
-    `${formatInt(shownVisited)} visitée${shownVisited > 1 ? "s" : ""}`;
+  document.getElementById("kpiVisited").textContent = state.user
+    ? `${formatInt(shownVisited)} visitée${shownVisited > 1 ? "s" : ""}`
+    : "Connectez-vous";
 
   updateFilterIndicators();
 }
@@ -468,7 +692,10 @@ function updateFilterIndicators() {
   }
 }
 
+/* ---------- Fiche Domaine & Navigation GPS ---------- */
+
 function openDetailSheet(items) {
+  flushPendingNote();
   state.selectedStack = items;
   state.stackIdx = 0;
   renderSelectedDomaine();
@@ -481,10 +708,12 @@ function renderSelectedDomaine() {
   const sheet = document.getElementById("detailSheet");
   sheet.classList.remove("hidden");
 
-  map.getSource("selected-point").setData({
-    type: "FeatureCollection",
-    features: [{ type: "Feature", geometry: { type: "Point", coordinates: [d.lon, d.lat] }, properties: {} }]
-  });
+  if (map && map.getSource("selected-point")) {
+    map.getSource("selected-point").setData({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", geometry: { type: "Point", coordinates: [d.lon, d.lat] }, properties: {} }]
+    });
+  }
 
   const multiBar = document.getElementById("multiAddressBar");
   if (state.selectedStack.length > 1) {
@@ -509,7 +738,17 @@ function renderSelectedDomaine() {
   const noteWrap = document.getElementById("visitNoteWrap");
   const noteInput = document.getElementById("visitNoteInput");
 
-  if (visitInfo) {
+  if (!state.user) {
+    toggleBtn.classList.remove("visited");
+    toggleBtn.textContent = "Se connecter avec Google pour suivre les visites";
+    noteWrap.classList.add("hidden");
+    noteInput.value = "";
+  } else if (state.accessDenied) {
+    toggleBtn.classList.remove("visited");
+    toggleBtn.textContent = "Compte non autorisé à modifier les visites";
+    noteWrap.classList.add("hidden");
+    noteInput.value = "";
+  } else if (visitInfo) {
     toggleBtn.classList.add("visited");
     toggleBtn.textContent = `✓ Visitée le ${formatDateFr(visitInfo.date)} (cliquer pour annuler)`;
     noteWrap.classList.remove("hidden");
@@ -586,11 +825,14 @@ function renderSelectedDomaine() {
 }
 
 function closeDetailSheet() {
+  flushPendingNote();
   document.getElementById("detailSheet").classList.add("hidden");
   if (map && map.getSource("selected-point")) {
     map.getSource("selected-point").setData({ type: "FeatureCollection", features: [] });
   }
 }
+
+/* ---------- Export CSV & Sauvegarde / Import JSON ---------- */
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -611,7 +853,7 @@ function exportVisitsCsv() {
   }
 
   const byId = new Map(state.allData.map((d) => [d._id, d]));
-  const lines = ["Date_Visite;SIREN;SIRET;Nom;Commune;Code_NAF;Beneficiaire_PAC;Montant_PAC_EUR;Note"];
+  const lines = ["Date_Visite;SIREN;SIRET;Nom;Commune;Code_NAF;Beneficiaire_PAC;Montant_PAC_EUR;Note;Par"];
 
   for (const id of ids) {
     const v = state.visits[id];
@@ -626,7 +868,8 @@ function exportVisitsCsv() {
       d.naf,
       d.p === 1 ? "Oui" : "Non",
       d.pm || 0,
-      `"${(v.note || "").replace(/"/g, '""').replace(/\r?\n/g, " ")}"`
+      `"${(v.note || "").replace(/"/g, '""').replace(/\r?\n/g, " ")}"`,
+      v.updatedBy || ""
     ];
     lines.push(row.join(";"));
   }
@@ -652,24 +895,37 @@ function exportVisitsJson() {
 }
 
 function importVisitsJson(file) {
+  if (!state.user || state.accessDenied) {
+    showToast("Connectez-vous avec Google pour importer des visites.");
+    return;
+  }
   const reader = new FileReader();
-  reader.onload = (e) => {
+  reader.onload = async (e) => {
     try {
       const parsed = JSON.parse(e.target.result);
       if (typeof parsed !== "object" || parsed === null) throw new Error();
-      state.visits = { ...state.visits, ...parsed };
-      saveVisits();
-      applyFilters();
-      if (!document.getElementById("detailSheet").classList.contains("hidden")) {
-        renderSelectedDomaine();
+      const byId = new Map(state.allData.map((d) => [d._id, d]));
+      const entries = Object.entries(parsed);
+      let imported = 0;
+
+      for (const [id, v] of entries) {
+        if (!v || typeof v !== "object") continue;
+        const d = byId.get(id) || { _id: id, n: "", c: "", s: "" };
+        await persistVisit(d, {
+          date: v.date || new Date().toISOString().slice(0, 10),
+          note: v.note || ""
+        });
+        imported++;
       }
-      showToast(`${Object.keys(state.visits).length} visite(s) restaurée(s)`);
+      showToast(`${imported} visite(s) importée(s) vers le cloud ✓`);
     } catch {
       showToast("Fichier JSON invalide.");
     }
   };
   reader.readAsText(file);
 }
+
+/* ---------- Géolocalisation GPS ---------- */
 
 function activateGps(onAcquired) {
   if (!navigator.geolocation) {
@@ -757,6 +1013,8 @@ function fitToRadius(pos, km) {
     { padding: 50, duration: 700 }
   );
 }
+
+/* ---------- Recherche Communes & Domaines ---------- */
 
 function handleSearch(query) {
   const resultsEl = document.getElementById("searchResults");
@@ -859,7 +1117,12 @@ function handleSearch(query) {
   });
 }
 
+/* ---------- Événements UI ---------- */
+
 function bindUI() {
+  document.getElementById("googleLoginBtn").addEventListener("click", signInWithGoogle);
+  document.getElementById("googleLogoutBtn").addEventListener("click", signOutGoogle);
+
   const searchInput = document.getElementById("searchInput");
   searchInput.addEventListener("input", (e) => handleSearch(e.target.value));
   document.getElementById("clearSearchBtn").addEventListener("click", () => {
@@ -966,31 +1229,53 @@ function bindUI() {
     map.easeTo({ center: [3.48, 43.58], zoom: 9.4 });
   });
 
+  // Bascule visité / non visité -> Firestore
   document.getElementById("visitToggleBtn").addEventListener("click", () => {
     const d = state.selectedStack[state.stackIdx];
     if (!d) return;
 
+    if (!state.user) {
+      signInWithGoogle();
+      return;
+    }
+    if (state.accessDenied) {
+      showToast("Ce compte Google n'est pas autorisé dans les règles Firestore.");
+      return;
+    }
+
+    flushPendingNote();
+
     if (state.visits[d._id]) {
       delete state.visits[d._id];
+      renderSelectedDomaine();
+      applyFilters();
+      removeVisit(d);
       showToast("Retirée des exploitations visitées");
     } else {
-      state.visits[d._id] = {
+      const visitObj = {
         date: new Date().toISOString().slice(0, 10),
-        note: ""
+        note: "",
+        updatedBy: state.user.email || ""
       };
+      state.visits[d._id] = visitObj;
+      renderSelectedDomaine();
+      applyFilters();
+      persistVisit(d, visitObj);
       showToast("Exploitation marquée comme visitée ✓");
     }
-    saveVisits();
-    renderSelectedDomaine();
-    applyFilters();
   });
 
-  document.getElementById("visitNoteInput").addEventListener("input", (e) => {
+  // Sauvegarde auto de la note (avec délai de 600 ms pour économiser les écritures)
+  const noteInput = document.getElementById("visitNoteInput");
+  noteInput.addEventListener("input", (e) => {
     const d = state.selectedStack[state.stackIdx];
-    if (!d || !state.visits[d._id]) return;
+    if (!d || !state.visits[d._id] || !state.user || state.accessDenied) return;
     state.visits[d._id].note = e.target.value;
-    saveVisits();
+    pendingNoteDomaine = d;
+    clearTimeout(noteSaveTimer);
+    noteSaveTimer = setTimeout(() => flushPendingNote(), 600);
   });
+  noteInput.addEventListener("blur", () => flushPendingNote());
 
   document.getElementById("exportCsvBtn").addEventListener("click", exportVisitsCsv);
   document.getElementById("exportJsonBtn").addEventListener("click", exportVisitsJson);
@@ -1016,17 +1301,25 @@ function bindUI() {
   document.getElementById("gpsBtn").addEventListener("click", () => activateGps());
   document.getElementById("closeSheetBtn").addEventListener("click", closeDetailSheet);
   document.getElementById("prevDomaineBtn").addEventListener("click", () => {
+    flushPendingNote();
     state.stackIdx = (state.stackIdx - 1 + state.selectedStack.length) % state.selectedStack.length;
     renderSelectedDomaine();
   });
   document.getElementById("nextDomaineBtn").addEventListener("click", () => {
+    flushPendingNote();
     state.stackIdx = (state.stackIdx + 1) % state.selectedStack.length;
     renderSelectedDomaine();
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  loadVisits();
+function boot() {
   initMap();
   bindUI();
-});
+  initAuth();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot);
+} else {
+  boot();
+}

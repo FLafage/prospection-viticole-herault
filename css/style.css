@@ -811,3 +811,84 @@ html, body {
     bottom: max(22px, env(safe-area-inset-bottom) + 12px);
   }
 }
+
+/* Barre d'authentification Google & synchro Firestore */
+.auth-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #F8FAFC;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.auth-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #94A3B8;
+}
+
+.sync-dot.online  { background: #16A34A; }
+.sync-dot.pending { background: #D97706; }
+.sync-dot.error   { background: #DC2626; }
+
+.auth-text {
+  color: #334155;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auth-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.auth-btn.primary {
+  background: #FFFFFF;
+  color: var(--text);
+  border: 1px solid #CBD5E1;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.auth-btn.primary:hover {
+  background: #F1F5F9;
+}
+
+.auth-btn.ghost {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+
+.auth-btn.ghost:hover {
+  color: var(--wine);
+  background: var(--wine-soft);
+}
+
+.google-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}

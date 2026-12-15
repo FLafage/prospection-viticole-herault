@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#6B1D2F" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Viti 34" />
   <title>Prospection Viticole — Hérault (34)</title>
 
   <link rel="manifest" href="manifest.json" />
-  <meta name="apple-mobile-web-app-title" content="Viti 34" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png" />
@@ -22,6 +22,24 @@
   <div id="map"></div>
 
   <header class="floating-panel" id="floatingPanel">
+    <!-- Barre de connexion Google & état de synchronisation -->
+    <div class="auth-bar" id="authBar">
+      <div class="auth-info">
+        <span id="syncDot" class="sync-dot offline"></span>
+        <span id="authStatusText" class="auth-text">Suivi cloud non connecté</span>
+      </div>
+      <button type="button" id="googleLoginBtn" class="auth-btn primary">
+        <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"/>
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.15-4.05 1.15-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+          <path fill="#FBBC05" d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.63H1.29a12 12 0 0 0 0 10.74l3.99-3.09z"/>
+          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.63l3.99 3.09c.95-2.85 3.6-4.97 6.72-4.97z"/>
+        </svg>
+        <span>Connexion</span>
+      </button>
+      <button type="button" id="googleLogoutBtn" class="auth-btn ghost hidden">Déconnexion</button>
+    </div>
+
     <div class="search-row">
       <div class="search-box">
         <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -120,7 +138,7 @@
         <button type="button" id="exportCsvBtn" class="backup-btn">Export CSV visites</button>
         <button type="button" id="exportJsonBtn" class="backup-btn">Sauvegarder</button>
         <label class="backup-btn" for="importJsonInput">
-          Restaurer
+          Importer JSON
           <input type="file" id="importJsonInput" accept=".json" class="hidden" />
         </label>
       </div>
@@ -178,7 +196,7 @@
     <div class="sheet-body" id="sheetBody"></div>
 
     <div id="visitNoteWrap" class="visit-note-wrap hidden">
-      <label class="info-label" for="visitNoteInput">Note de visite (sauvegarde auto)</label>
+      <label class="info-label" for="visitNoteInput">Note de visite (synchronisation auto)</label>
       <textarea
         id="visitNoteInput"
         rows="2"
@@ -201,6 +219,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="js/app.js"></script>
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>
